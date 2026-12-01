@@ -2,6 +2,86 @@
 
 ## Unreleased
 
+### Sidecar credential-injection example and docs
+
+`examples/32_sidecar_proxy.ts` shows the point of sidecars: a mitmproxy sidecar adds an
+Authorization header for one destination, from a token that lives only in the sidecar's
+env. The addon matches the real destination (HTTPS, host, port 443, matching Host header),
+never the client-controlled Host header, and strips Authorization everywhere else. The
+sandbox routes HTTPS through `http://proxy:8080` and trusts the proxy's public CA, fetched
+through the proxy; the CA key stays in the sidecar. The example checks that
+httpbin.org/bearer accepts the injected token (which isn't echoed back), that a spoofed
+Host header gets no token, and that the token isn't in the sandbox's environment. The
+README gains a `Sidecars` section.
+
+### Sidecars stay in step with their sandbox
+
+Like the Python SDK's sidecar lifecycle: a sandbox created with sidecars gets `KOYEB_SIDECARS`
+on its env — its sidecars' names and ports as JSON (nothing secret) — which code inside the
+sandbox can read and `get_from_id` uses to find the sidecars again, matched by exact name among
+the sandbox's app services (no extra API call for sandboxes without sidecars). The name is
+reserved: passing `KOYEB_SIDECARS` in `env` raises, even without sidecars. A damaged value, a
+failed lookup or a missing sidecar raises `SidecarError` instead of returning a partial list.
+
+Sidecars expire with their sandbox: `delete_after_delay` is counted from each service's own
+creation and sidecars are created first, so their delay is extended by the gap — at create
+(best effort: a failure only logs) and in `update_lifecycle`, which updates the sidecars first,
+as life-cycle-only updates (`update_mask` on `life_cycle.delete_after_create`, no redeploy),
+skipping those already set, then the sandbox. It reads the sidecars from the live deployment,
+so handles from `list()` are covered too; a failed sidecar update changes nothing on the sandbox
+(`SidecarError` lists the sidecars).
+
+`delete_after_inactivity_delay` is rejected with sidecars, at create and in `update_lifecycle`:
+sidecars never sleep, so the sandbox would be deleted and its sidecars left running.
+`update_network_policy` also checks the live deployment, so a `list()` handle can't cut a sandbox
+off from its sidecars either.
+
+### `sidecars` on `Sandbox.create`
+
+Like the Python SDK's `Sandbox.create(sidecars=...)`: `Sandbox.create({ sidecars })` takes a
+list of `Sidecar` objects, created first in the sandbox's app (with its region and its
+`delete_after_delay`/`delete_after_inactivity_delay`, and the service name set). When `wait_ready`
+is on (the default), the sandbox is created only once every sidecar is healthy, i.e. its first
+port accepts TCP connections; the sidecar wait and the sandbox readiness wait share one `timeout`
+deadline. The sandbox's mesh is forced on with app scope, so the mesh is private to the sandbox and
+its sidecars, which it reaches at `http://<name>:<port>`.
+
+A sidecar that fails or never becomes healthy raises `SidecarError` (`SidecarTimeoutError` on a
+timeout, which is also a `SandboxTimeoutError`), says which sidecar, what happened to the app —
+deleted, kept for inspection with `cleanup_on_failure: false`, or failed to delete — and the app
+the call created is (best-effort) cleaned up. Conflicting arguments (`app_id`, `snapshot`,
+`block_network`, `outbound_allowlist`, `enable_mesh: false`, another `mesh_scope`, duplicate names)
+fail before any API call. `update_network_policy` rejects `block_network` and
+`outbound_allowlist` on a sandbox with sidecars: they also block the mesh.
+
+`sandbox.sidecars` and `sandbox.sidecar(name)` return `SidecarInfo` (name, `service_id`, frozen
+ports, `url(port?, scheme)`). Backward compatible: `sidecars` defaults to none and create sends the
+same requests as before.
+
+### `Sidecar`: a helper service that runs next to the sandbox
+
+Like the Python SDK's `Sidecar`: a trusted helper service with its own image, env,
+secrets and egress policy that runs next to a sandbox, which reaches it by name over a
+private mesh (`http://<name>:<port>`). Secrets given to a sidecar never enter the sandbox.
+`new Sidecar({ name, image, ports })` is validated at construction and `validateSidecars()` checks
+a set: unique names, none equal to the sandbox's. A sidecar is built as a WEB service with no
+routes (not public), tcp ports, a TCP health check on its first port (`startup_grace_period`,
+5-900 s), the mesh enabled with app scope, its own optional egress policy (`block_network`,
+`outbound_allowlist`) and no scale-to-zero. VPN-style sidecars can run `privileged`.
+`Sandbox.create({ sidecars })` runs them next to a sandbox (see the `sidecars` entry above).
+
+### `mesh_scope` on `Sandbox.create`
+
+Like `mesh_scope` in the Python SDK: `Sandbox.create({ mesh_scope })` takes
+`MESH_SCOPE_APP`, `MESH_SCOPE_WORKSPACE` or `MESH_SCOPE_ORGANIZATION` and sends it as
+`network_policy.mesh.scope`, next to any egress policy. A scope turns the mesh on.
+`MESH_SCOPE_CUSTOM` (which needs a mesh name), unknown values, `enable_mesh: false`, free
+instances and full snapshots are rejected before any API call. Without `mesh_scope`, create
+sends the same definition as before.
+
+`update_network_policy()` now keeps the sandbox's mesh scope: it used to replace the whole
+network policy, which silently moved the sandbox back to the default mesh.
+
 ### `KOYEB_SANDBOX_GATEWAY_URL` overrides the sandbox gateway
 
 Like `KOYEB_SANDBOX_GATEWAY_URL` in the Python SDK (1.6.0): when set, every executor

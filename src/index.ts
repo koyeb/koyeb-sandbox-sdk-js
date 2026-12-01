@@ -1,5 +1,6 @@
 export * from './errors.js';
 export { KoyebApi, type koyeb } from './api.js';
+export { type MeshScope } from './cidr.js';
 export {
   Sandbox,
   type ConfigFile,
@@ -11,6 +12,7 @@ export {
   type SandboxProcess,
   type SandboxProcessStatus,
 } from './sandbox.js';
+export { Sidecar, SidecarInfo, type SidecarOptions } from './sidecar.js';
 export {
   claim,
   get_claim,
